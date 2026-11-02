@@ -1,8 +1,10 @@
 //! App-vinduer som enheds-mockups.
 //!
-//! Hvert app-vindue er gennemsigtigt og uden systemramme og indeholder to webviews:
-//! - `frame-<id>`: lokal side (ui/frame.html), der tegner telefonen og værktøjslinjen.
-//! - `content-<id>`: selve webappen, lagt præcis over telefonens skærm. Den har
+//! Hvert app-vindue er gennemsigtigt og uden systemramme og har én skærm (en app)
+//! eller to side om side. Hver skærm består af to webviews:
+//! - `frame-<nøgle>`: lokal side (ui/frame.html), der tegner telefonen og
+//!   værktøjslinjen i sin kolonne af vinduet.
+//! - `content-<nøgle>`: selve webappen, lagt præcis over telefonens skærm. Den har
 //!   sin egen vedvarende data-mappe og ingen adgang til launcherens kommandoer.
 
 pub mod actions;
@@ -29,7 +31,7 @@ use crate::apps::AppEntry;
 use crate::manifest::{self, Meta};
 use crate::secrets;
 use crate::store::{DeviceChoice, Store, WindowGeom};
-use device::{Layout, Mode, DEVICES};
+use device::{Column, Layout, Mode, Rect, DEVICES};
 
 /// Mockup med ramme og værktøjslinje kræver frit placerbare børne-webviews.
 /// Det understøtter Tauri på Windows og macOS; på Linux stables de i en GTK-box,
@@ -43,8 +45,27 @@ pub enum Deployment {
     Preview,
 }
 
-/// Tilstand for ét åbent app-vindue.
+/// Ét app-vindue med én eller flere skærme (kolonner) side om side.
+pub struct Group {
+    window_label: String,
+    /// Skærmenes nøgler fra venstre mod højre (se `Windows`).
+    keys: Vec<String>,
+    /// Tæller til at finde ud af, hvornår brugeren er færdig med at trække i vinduet.
+    resize_gen: AtomicU64,
+    /// Vinduet ligger altid øverst.
+    pinned: AtomicBool,
+    /// Almindeligt vindue for én app: enhed, størrelse, placering og "altid øverst"
+    /// huskes til næste gang. Side om side-vinduer huskes ikke.
+    persist: bool,
+}
+
+/// Tilstand for én skærm (én app) i et app-vindue.
 pub struct WinCtx {
+    /// Nøgle i `Windows` – også rammens `label`.
+    key: String,
+    /// Kolonne i vinduet (0 = venstre).
+    slot: usize,
+    group: Arc<Group>,
     entry: AppEntry,
     nav: NavPolicy,
     deployment: Mutex<Deployment>,
@@ -54,9 +75,6 @@ pub struct WinCtx {
     fullscreen: AtomicBool,
     /// Seneste status fra siden (til værktøjslinjen og vinduestitlen).
     status: Mutex<status::Snapshot>,
-    /// Tæller til at finde ud af, hvornår brugeren er færdig med at trække i vinduet.
-    resize_gen: AtomicU64,
-    window_label: String,
     frame_label: String,
     content_label: String,
     /// Statuslinjens og bundens farve (appens theme_color/background_color).
@@ -107,9 +125,13 @@ impl WinCtx {
         }
     }
 
-    fn layout(&self, win_w: f64, win_h: f64) -> Layout {
-        let (dev, landscape) = self.device();
-        dev.layout(landscape, win_w, win_h, self.mode())
+    fn column(&self) -> Column<'static> {
+        let (device, landscape) = self.device();
+        Column {
+            device,
+            landscape,
+            mode: self.mode(),
+        }
     }
 
     /// Det, appens side skal vide om enheden lige nu.
@@ -146,7 +168,7 @@ impl WinCtx {
     }
 
     fn window(&self, app: &AppHandle) -> Option<Window> {
-        app.get_window(&self.window_label)
+        app.get_window(&self.group.window_label)
     }
 }
 
@@ -160,14 +182,32 @@ fn with_bypass(url: &Url, token: Option<String>) -> Url {
     url
 }
 
-/// Alle åbne app-vinduer, nøglet på vindues-label.
+/// Alle åbne skærme, nøglet på skærmens nøgle (rammens `label`).
 #[derive(Default)]
 pub struct Windows(Mutex<HashMap<String, Arc<WinCtx>>>);
 
 impl Windows {
-    pub fn get(&self, label: &str) -> Option<Arc<WinCtx>> {
-        self.0.lock().unwrap().get(label).cloned()
+    pub fn get(&self, key: &str) -> Option<Arc<WinCtx>> {
+        self.0.lock().unwrap().get(key).cloned()
     }
+
+    /// Vinduets skærme fra venstre mod højre.
+    fn screens(&self, group: &Group) -> Vec<Arc<WinCtx>> {
+        let map = self.0.lock().unwrap();
+        group
+            .keys
+            .iter()
+            .filter_map(|k| map.get(k).cloned())
+            .collect()
+    }
+}
+
+/// Én app, der skal vises på en skærm i et nyt vindue.
+pub struct ScreenSpec<'a> {
+    pub entry: &'a AppEntry,
+    pub meta: Option<&'a Meta>,
+    /// Enhed (indeks i DEVICES) og retning; `None` = appens senest valgte.
+    pub device: Option<(usize, bool)>,
 }
 
 /// Åbner appen i sit eget mockup-vindue, eller fokuserer det, hvis det er åbent.
@@ -182,60 +222,123 @@ pub fn open(app: &AppHandle, spec: &AppEntry, meta: Option<&Meta>) -> tauri::Res
         win.set_focus()?;
         return Ok(());
     }
+    let screen = ScreenSpec {
+        entry: spec,
+        meta,
+        device: None,
+    };
+    open_window(app, label, &[screen], true)
+}
 
+/// Åbner to apps (eller samme app to gange) side om side i ét vindue.
+pub fn open_side_by_side(app: &AppHandle, screens: [ScreenSpec; 2]) -> Result<(), String> {
+    if !MOCKUP {
+        return Err("Side om side virker kun på Windows og macOS.".into());
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let label = format!("duo-{}", NEXT.fetch_add(1, Ordering::SeqCst));
+    open_window(app, label, &screens, false).map_err(|e| e.to_string())
+}
+
+/// Opretter vinduet `label` med en kolonne pr. skærm.
+fn open_window(
+    app: &AppHandle,
+    label: String,
+    screens: &[ScreenSpec],
+    persist: bool,
+) -> tauri::Result<()> {
     let store = app.state::<Store>();
-    let choice = store.read(|s| s.devices.get(&spec.id).cloned());
-    let (dev_idx, landscape) = choice
-        .map(|c| (device::index_of(&c.device), c.landscape))
-        .unwrap_or((0, false));
-    let dev = &DEVICES[dev_idx];
-
-    let mut allowed = vec![&spec.url];
-    allowed.extend(spec.preview.as_ref());
-    let ctx = Arc::new(WinCtx {
-        entry: spec.clone(),
-        nav: NavPolicy::new(&allowed),
-        deployment: Mutex::new(Deployment::Production),
-        device: Mutex::new((dev_idx, landscape)),
-        fullscreen: AtomicBool::new(
-            store.read(|s| s.fullscreen.get(&spec.id).copied().unwrap_or(false)),
-        ),
-        status: Mutex::new(status::Snapshot::default()),
-        resize_gen: AtomicU64::new(0),
+    let single = screens.len() == 1;
+    let keys: Vec<String> = if single {
+        vec![label.clone()]
+    } else {
+        (0..screens.len()).map(|i| format!("{label}-{i}")).collect()
+    };
+    let pinned = persist && store.read(|s| s.pinned.contains(&screens[0].entry.id));
+    let group = Arc::new(Group {
         window_label: label.clone(),
-        frame_label: format!("frame-{}", spec.id),
-        content_label: format!("content-{}", spec.id),
-        colors: AppColors::from_meta(meta),
+        keys: keys.clone(),
+        resize_gen: AtomicU64::new(0),
+        pinned: AtomicBool::new(pinned),
+        persist,
     });
+
+    let ctxs: Vec<Arc<WinCtx>> = screens
+        .iter()
+        .zip(&keys)
+        .enumerate()
+        .map(|(slot, (spec, key))| {
+            let id = &spec.entry.id;
+            let (dev_idx, landscape) = spec.device.unwrap_or_else(|| {
+                store
+                    .read(|s| s.devices.get(id).cloned())
+                    .map(|c| (device::index_of(&c.device), c.landscape))
+                    .unwrap_or((0, false))
+            });
+            let mut allowed = vec![&spec.entry.url];
+            allowed.extend(spec.entry.preview.as_ref());
+            // Rammens og appens labels: "frame-<id>" for ét vindue pr. app, ellers
+            // "frame-duo-<n>-<kolonne>".
+            let suffix = if single { id.clone() } else { key.clone() };
+            Arc::new(WinCtx {
+                key: key.clone(),
+                slot,
+                group: group.clone(),
+                entry: spec.entry.clone(),
+                nav: NavPolicy::new(&allowed),
+                deployment: Mutex::new(Deployment::Production),
+                device: Mutex::new((dev_idx, landscape && DEVICES[dev_idx].can_rotate)),
+                fullscreen: AtomicBool::new(
+                    store.read(|s| s.fullscreen.get(id).copied().unwrap_or(false)),
+                ),
+                status: Mutex::new(status::Snapshot::default()),
+                frame_label: format!("frame-{suffix}"),
+                content_label: format!("content-{suffix}"),
+                colors: AppColors::from_meta(spec.meta),
+            })
+        })
+        .collect();
     // Registrér før webviews oprettes: rammen spørger efter sit layout, så snart
     // den er indlæst (før blev den først tegnet ved næste størrelsesændring).
-    app.state::<Windows>()
-        .0
-        .lock()
-        .unwrap()
-        .insert(label.clone(), ctx.clone());
+    {
+        let windows = app.state::<Windows>();
+        let mut map = windows.0.lock().unwrap();
+        for ctx in &ctxs {
+            map.insert(ctx.key.clone(), ctx.clone());
+        }
+    }
+
+    let title = ctxs
+        .iter()
+        .map(|c| c.entry.name.as_str())
+        .collect::<Vec<_>>()
+        .join("  |  ");
 
     if !MOCKUP {
-        return open_plain(app, &ctx, dev, landscape, meta);
+        let (dev, landscape) = ctxs[0].device();
+        return open_plain(app, &ctxs[0], dev, landscape, screens[0].meta);
     }
 
     // Størrelse: husket (hvis den stadig er på en skærm) eller så stor som skærmen tillader.
-    let saved = store
-        .read(|s| s.windows.get(&spec.id).copied())
+    let cols: Vec<Column> = ctxs.iter().map(|c| c.column()).collect();
+    let saved = persist
+        .then(|| store.read(|s| s.windows.get(&screens[0].entry.id).copied()))
+        .flatten()
         .filter(|g| on_some_monitor(app, g));
-    let (min, max) = dev.size_limits(landscape);
+    let (min, max) = device::size_limits_for(&cols);
     let (win_w, win_h) = match saved {
         Some(g) => (g.width.clamp(min.0, max.0), g.height.clamp(min.1, max.1)),
         None => {
             let (sw, sh) = primary_screen(app);
-            dev.window_size(landscape, dev.fit_scale(landscape, sw, sh))
+            device::window_size_for(&cols, device::fit_scale_for(&cols, sw, sh))
         }
     };
 
     let mut wb = WindowBuilder::new(app, &label)
-        .title(&spec.name)
+        .title(&title)
         .decorations(false)
         .resizable(true)
+        .always_on_top(pinned)
         .inner_size(win_w, win_h)
         .min_inner_size(min.0, min.1)
         .max_inner_size(max.0, max.1);
@@ -249,36 +352,38 @@ pub fn open(app: &AppHandle, spec: &AppEntry, meta: Option<&Meta>) -> tauri::Res
     };
     let window = wb.build()?;
 
-    let layout = ctx.layout(win_w, win_h);
+    let arranged = device::arrange(&cols, win_w, win_h);
+    for ((ctx, spec), (col, layout)) in ctxs.iter().zip(screens).zip(&arranged) {
+        // Rammen først (nederst) – appen lægges ovenpå.
+        let frame_url = WebviewUrl::App(format!("frame.html?label={}", ctx.key).into());
+        let mut frame = WebviewBuilder::new(&ctx.frame_label, frame_url);
+        #[cfg(not(target_os = "macos"))]
+        {
+            frame = frame.transparent(true);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            frame = frame.background_color(Color(24, 24, 27, 255));
+        }
+        window.add_child(
+            frame,
+            LogicalPosition::new(col.x, 0.0),
+            LogicalSize::new(col.w, win_h),
+        )?;
 
-    // Rammen først (nederst) – appen lægges ovenpå.
-    let frame_url = WebviewUrl::App(format!("frame.html?label={label}").into());
-    let mut frame = WebviewBuilder::new(&ctx.frame_label, frame_url).auto_resize();
-    #[cfg(not(target_os = "macos"))]
-    {
-        frame = frame.transparent(true);
+        let content = window.add_child(
+            content_builder(app, ctx, spec.meta)?,
+            LogicalPosition::new(layout.content.x, layout.content.y),
+            LogicalSize::new(layout.content.w, layout.content.h),
+        )?;
+        let _ = content.set_zoom(layout.scale);
+        let (dev, _) = ctx.device();
+        start_content(&content, ctx, dev, layout);
     }
-    #[cfg(target_os = "macos")]
-    {
-        frame = frame.background_color(Color(24, 24, 27, 255));
-    }
-    window.add_child(
-        frame,
-        LogicalPosition::new(0.0, 0.0),
-        LogicalSize::new(win_w, win_h),
-    )?;
 
-    let content = window.add_child(
-        content_builder(app, &ctx, meta)?,
-        LogicalPosition::new(layout.content.x, layout.content.y),
-        LogicalSize::new(layout.content.w, layout.content.h),
-    )?;
-    let _ = content.set_zoom(layout.scale);
-    start_content(&content, &ctx, dev, &layout);
-
-    attach_events(app, &ctx, &window);
-    // Sikr at rammen får layoutet, også hvis den nåede at starte før appen.
-    relayout(app, &ctx, win_w, win_h);
+    attach_events(app, &ctxs[0], &window);
+    // Sikr at rammerne får layoutet, også hvis de nåede at starte før appen.
+    relayout(app, &group, win_w, win_h);
     Ok(())
 }
 
@@ -294,9 +399,10 @@ fn open_plain(
     let scale = dev.fit_scale(landscape, sw, sh);
     let (vw, vh) = dev.viewport(landscape, Mode::default());
     let (w, h) = (vw * scale, vh * scale);
-    let window = WindowBuilder::new(app, &ctx.window_label)
+    let window = WindowBuilder::new(app, &ctx.group.window_label)
         .title(&ctx.entry.name)
         .inner_size(w, h)
+        .always_on_top(ctx.group.pinned.load(Ordering::SeqCst))
         .center()
         .build()?;
     let content = window.add_child(
@@ -320,41 +426,47 @@ fn start_content(content: &Webview, ctx: &WinCtx, dev: &device::Device, layout: 
     }
 }
 
-fn attach_events(app: &AppHandle, ctx: &Arc<WinCtx>, window: &Window) {
+/// Vindueshændelser (fælles for vinduets skærme) og status-polling pr. skærm.
+fn attach_events(app: &AppHandle, first: &Arc<WinCtx>, window: &Window) {
     let handle = app.clone();
-    let ctx_ev = ctx.clone();
+    let group = first.group.clone();
+    let first_ev = first.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(size) => {
-            let Some(win) = ctx_ev.window(&handle) else {
+            let Some(win) = first_ev.window(&handle) else {
                 return;
             };
             let scale = win.scale_factor().unwrap_or(1.0);
             let size = size.to_logical::<f64>(scale);
-            relayout(&handle, &ctx_ev, size.width, size.height);
-            snap_when_idle(&handle, &ctx_ev);
+            relayout(&handle, &group, size.width, size.height);
+            snap_when_idle(&handle, &first_ev);
         }
         WindowEvent::ScaleFactorChanged { .. } => {
-            if let Some((w, h)) = ctx_ev.window(&handle).and_then(|w| logical_inner_size(&w)) {
-                relayout(&handle, &ctx_ev, w, h);
+            if let Some((w, h)) = first_ev
+                .window(&handle)
+                .and_then(|w| logical_inner_size(&w))
+            {
+                relayout(&handle, &group, w, h);
             }
         }
         WindowEvent::CloseRequested { .. } => {
-            if let Some(win) = ctx_ev.window(&handle) {
-                save_geometry(&handle, &ctx_ev, &win);
+            if let Some(win) = first_ev.window(&handle) {
+                save_geometry(&handle, &first_ev, &win);
             }
         }
         WindowEvent::Destroyed => {
-            handle
-                .state::<Windows>()
-                .0
-                .lock()
-                .unwrap()
-                .remove(&ctx_ev.window_label);
+            let windows = handle.state::<Windows>();
+            let mut map = windows.0.lock().unwrap();
+            for key in &group.keys {
+                map.remove(key);
+            }
         }
         _ => {}
     });
 
-    status::spawn_poller(app.clone(), ctx.window_label.clone());
+    for key in &first.group.keys {
+        status::spawn_poller(app.clone(), key.clone());
+    }
 }
 
 fn content_builder(
@@ -384,7 +496,7 @@ fn content_builder(
             }
         })
         .on_new_window({
-            // target="_blank" / window.open: samme app → samme vindue, ellers browseren.
+            // target="_blank" / window.open: samme app → samme skærm, ellers browseren.
             let ctx = ctx.clone();
             let app = app.clone();
             move |url, _features| {
@@ -427,6 +539,7 @@ fn content_builder(
 
     // Hver app får sin egen storage, cookies, cache og service worker,
     // som overlever genstart. macOS har ingen data-mappe, men en data store-id (macOS 14+).
+    // Samme app side om side deler data – som to faner i samme browser.
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let dir = app
@@ -443,42 +556,90 @@ fn content_builder(
     Ok(b)
 }
 
-/// Lægger appens webview over skærmen og fortæller rammen om det nye layout.
-fn relayout(app: &AppHandle, ctx: &WinCtx, win_w: f64, win_h: f64) -> Layout {
-    let layout = ctx.layout(win_w, win_h);
-    if !MOCKUP {
-        // Appen fylder vinduet (auto_resize); hold viewport-bredden.
-        if let Some(content) = ctx.content(app) {
-            let _ = content.set_zoom(win_w / layout.viewport.0);
+/// Lukker alle vinduer, der viser appen `id` (fx når den fjernes fra listen).
+pub fn close_app(app: &AppHandle, id: &str) {
+    let labels: HashSet<String> = app
+        .state::<Windows>()
+        .0
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|c| c.entry.id == id)
+        .map(|c| c.group.window_label.clone())
+        .collect();
+    for label in labels {
+        if let Some(win) = app.get_window(&label) {
+            let _ = win.close();
         }
-        return layout;
     }
-    if let Some(content) = ctx.content(app) {
-        let _ = content.set_position(LogicalPosition::new(layout.content.x, layout.content.y));
-        let _ = content.set_size(LogicalSize::new(layout.content.w, layout.content.h));
-        let _ = content.set_zoom(layout.scale);
-        let scale_factor = ctx
-            .window(app)
-            .and_then(|w| w.scale_factor().ok())
-            .unwrap_or(1.0);
-        clip::apply(&content, &layout, scale_factor);
-    }
-    push_to_frame(app, ctx, "layout", &layout);
-    layout
 }
 
-/// Når brugeren har sluppet vindueskanten, tilpasses vinduet til rammen,
-/// så der ikke er tom plads rundt om telefonen.
+/// Skærmene i vinduet med deres kolonne og layout (vindueskoordinater).
+fn arranged(
+    app: &AppHandle,
+    group: &Group,
+    win_w: f64,
+    win_h: f64,
+) -> Vec<(Arc<WinCtx>, Rect, Layout)> {
+    let screens = app.state::<Windows>().screens(group);
+    let cols: Vec<Column> = screens.iter().map(|c| c.column()).collect();
+    screens
+        .into_iter()
+        .zip(device::arrange(&cols, win_w, win_h))
+        .map(|(ctx, (col, layout))| (ctx, col, layout))
+        .collect()
+}
+
+/// Skærmens layout lige nu (vindueskoordinater).
+fn current_layout(app: &AppHandle, ctx: &WinCtx) -> Option<Layout> {
+    let (w, h) = logical_inner_size(&ctx.window(app)?)?;
+    arranged(app, &ctx.group, w, h)
+        .into_iter()
+        .find(|(c, _, _)| c.key == ctx.key)
+        .map(|(_, _, l)| l)
+}
+
+/// Lægger rammerne og appernes webviews på plads og fortæller rammerne om layoutet.
+fn relayout(app: &AppHandle, group: &Group, win_w: f64, win_h: f64) {
+    let scale_factor = app
+        .get_window(&group.window_label)
+        .and_then(|w| w.scale_factor().ok())
+        .unwrap_or(1.0);
+    for (ctx, col, layout) in arranged(app, group, win_w, win_h) {
+        if !MOCKUP {
+            // Appen fylder vinduet (auto_resize); hold viewport-bredden.
+            if let Some(content) = ctx.content(app) {
+                let _ = content.set_zoom(win_w / layout.viewport.0);
+            }
+            continue;
+        }
+        if let Some(frame) = ctx.frame(app) {
+            let _ = frame.set_position(LogicalPosition::new(col.x, 0.0));
+            let _ = frame.set_size(LogicalSize::new(col.w, win_h));
+        }
+        if let Some(content) = ctx.content(app) {
+            let _ = content.set_position(LogicalPosition::new(layout.content.x, layout.content.y));
+            let _ = content.set_size(LogicalSize::new(layout.content.w, layout.content.h));
+            let _ = content.set_zoom(layout.scale);
+            clip::apply(&content, &layout, scale_factor);
+        }
+        push_to_frame(app, &ctx, "layout", &layout.shifted(-col.x));
+    }
+}
+
+/// Når brugeren har sluppet vindueskanten, tilpasses vinduet til enhederne,
+/// så der ikke er tom plads rundt om dem.
 fn snap_when_idle(app: &AppHandle, ctx: &Arc<WinCtx>) {
     if !MOCKUP {
         return;
     }
-    let gen = ctx.resize_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let group = ctx.group.clone();
+    let gen = group.resize_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
     let ctx = ctx.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(400));
-        if ctx.resize_gen.load(Ordering::SeqCst) != gen {
+        if group.resize_gen.load(Ordering::SeqCst) != gen {
             return;
         }
         let Some(win) = ctx.window(&app) else { return };
@@ -488,48 +649,53 @@ fn snap_when_idle(app: &AppHandle, ctx: &Arc<WinCtx>) {
         let Some((w, h)) = logical_inner_size(&win) else {
             return;
         };
-        let (dev, landscape) = ctx.device();
-        let layout = ctx.layout(w, h);
-        let (tw, th) = dev.window_size(landscape, layout.scale);
+        let screens = app.state::<Windows>().screens(&group);
+        let cols: Vec<Column> = screens.iter().map(|c| c.column()).collect();
+        let Some((_, layout)) = device::arrange(&cols, w, h).into_iter().next() else {
+            return;
+        };
+        let (tw, th) = device::window_size_for(&cols, layout.scale);
         if (tw - w).abs() > 1.5 || (th - h).abs() > 1.5 {
             let _ = win.set_size(LogicalSize::new(tw, th));
         }
     });
 }
 
-/// Skifter enhed og/eller retning, men bevarer skalaen.
+/// Skifter enhed og/eller retning for én skærm, men bevarer skalaen.
 fn set_device(app: &AppHandle, ctx: &Arc<WinCtx>, idx: usize, landscape: bool) {
     let Some(win) = ctx.window(app) else { return };
-    let old_scale = logical_inner_size(&win)
-        .map(|(w, h)| ctx.layout(w, h).scale)
-        .unwrap_or(1.0);
+    let old_scale = current_layout(app, ctx).map(|l| l.scale).unwrap_or(1.0);
 
     let dev = &DEVICES[idx];
     let landscape = landscape && dev.can_rotate;
     *ctx.device.lock().unwrap() = (idx, landscape);
-    app.state::<Store>().update(|s| {
-        s.devices.insert(
-            ctx.entry.id.clone(),
-            DeviceChoice {
-                device: dev.id.to_string(),
-                landscape,
-            },
-        )
-    });
+    if ctx.group.persist {
+        app.state::<Store>().update(|s| {
+            s.devices.insert(
+                ctx.entry.id.clone(),
+                DeviceChoice {
+                    device: dev.id.to_string(),
+                    landscape,
+                },
+            )
+        });
+    }
 
     // Samme skala, men aldrig større end skærmen.
+    let screens = app.state::<Windows>().screens(&ctx.group);
+    let cols: Vec<Column> = screens.iter().map(|c| c.column()).collect();
     let (sw, sh) = primary_screen(app);
-    let scale = old_scale.min(dev.fit_scale(landscape, sw, sh));
-    let (min, max) = dev.size_limits(landscape);
-    let (w, h) = dev.window_size(landscape, scale);
+    let scale = old_scale.min(device::fit_scale_for(&cols, sw, sh));
+    let (min, max) = device::size_limits_for(&cols);
+    let (w, h) = device::window_size_for(&cols, scale);
     // Først grænserne vide nok, så den nye størrelse er tilladt.
     let _ = win.set_min_size(Some(LogicalSize::new(min.0.min(w), min.1.min(h))));
     let _ = win.set_max_size(Some(LogicalSize::new(max.0.max(w), max.1.max(h))));
     let _ = win.set_size(LogicalSize::new(w, h));
     let _ = win.set_min_size(Some(LogicalSize::new(min.0, min.1)));
     let _ = win.set_max_size(Some(LogicalSize::new(max.0, max.1)));
-    let layout = relayout(app, ctx, w, h);
-    emulate_device(app, ctx, &layout);
+    relayout(app, &ctx.group, w, h);
+    emulate_device(app, ctx);
 }
 
 /// Appen har skiftet statuslinje-stil: fuld skærm til/fra.
@@ -543,17 +709,38 @@ pub(super) fn set_fullscreen(app: &AppHandle, ctx: &WinCtx, on: bool) {
     let Some((w, h)) = ctx.window(app).and_then(|w| logical_inner_size(&w)) else {
         return;
     };
-    let layout = relayout(app, ctx, w, h);
-    emulate_device(app, ctx, &layout);
+    relayout(app, &ctx.group, w, h);
+    emulate_device(app, ctx);
+}
+
+/// "Altid øverst" til/fra for hele vinduet.
+fn toggle_pinned(app: &AppHandle, ctx: &WinCtx) {
+    let on = !ctx.group.pinned.load(Ordering::SeqCst);
+    ctx.group.pinned.store(on, Ordering::SeqCst);
+    if let Some(win) = ctx.window(app) {
+        let _ = win.set_always_on_top(on);
+    }
+    if ctx.group.persist {
+        app.state::<Store>().update(|s| {
+            if on {
+                s.pinned.insert(ctx.entry.id.clone());
+            } else {
+                s.pinned.remove(&ctx.entry.id);
+            }
+        });
+    }
+    for screen in app.state::<Windows>().screens(&ctx.group) {
+        push_to_frame(app, &screen, "pinned", &on);
+    }
 }
 
 /// Sender enhedens egenskaber og statuslinjen til appen.
-fn emulate_device(app: &AppHandle, ctx: &WinCtx, layout: &Layout) {
-    let Some(content) = ctx.content(app) else {
+fn emulate_device(app: &AppHandle, ctx: &WinCtx) {
+    let (Some(content), Some(layout)) = (ctx.content(app), current_layout(app, ctx)) else {
         return;
     };
     let (dev, _) = ctx.device();
-    emulate::apply(&content, dev, layout);
+    emulate::apply(&content, dev, &layout);
     let _ = content.eval(emulate::configure_js(ctx.page_config()));
 }
 
@@ -591,9 +778,13 @@ pub struct FrameInit {
     devices: Vec<FrameDevice>,
     has_preview: bool,
     deployment: Deployment,
+    /// Layout i rammens egne koordinater (dens kolonne).
     layout: Layout,
     status: status::Snapshot,
     colors: AppColors,
+    pinned: bool,
+    /// Kolonnen yderst til højre (har grebet til at ændre størrelse).
+    last: bool,
 }
 
 #[derive(Serialize)]
@@ -604,10 +795,13 @@ struct FrameDevice {
     can_rotate: bool,
 }
 
-pub fn frame_init(app: &AppHandle, label: &str) -> Option<FrameInit> {
-    let ctx = app.state::<Windows>().get(label)?;
+pub fn frame_init(app: &AppHandle, key: &str) -> Option<FrameInit> {
+    let ctx = app.state::<Windows>().get(key)?;
     let win = ctx.window(app)?;
     let (w, h) = logical_inner_size(&win)?;
+    let (_, col, layout) = arranged(app, &ctx.group, w, h)
+        .into_iter()
+        .find(|(c, _, _)| c.key == ctx.key)?;
     let status = ctx.status.lock().unwrap().clone();
     Some(FrameInit {
         name: ctx.entry.name.clone(),
@@ -621,9 +815,11 @@ pub fn frame_init(app: &AppHandle, label: &str) -> Option<FrameInit> {
             .collect(),
         has_preview: ctx.entry.preview.is_some(),
         deployment: ctx.deployment(),
-        layout: ctx.layout(w, h),
+        layout: layout.shifted(-col.x),
         status,
         colors: ctx.colors.clone(),
+        pinned: ctx.group.pinned.load(Ordering::SeqCst),
+        last: ctx.slot + 1 == ctx.group.keys.len(),
     })
 }
 
@@ -634,7 +830,7 @@ fn logical_inner_size(win: &Window) -> Option<(f64, f64)> {
 }
 
 fn save_geometry(app: &AppHandle, ctx: &WinCtx, win: &Window) {
-    if win.is_minimized().unwrap_or(false) {
+    if !ctx.group.persist || win.is_minimized().unwrap_or(false) {
         return;
     }
     let (Ok(scale), Ok(pos)) = (win.scale_factor(), win.outer_position()) else {

@@ -354,14 +354,6 @@ impl Device {
         )
     }
 
-    /// (min, max) vinduesstørrelse: mellem MIN_SCALE og 100 %.
-    pub fn size_limits(&self, landscape: bool) -> ((f64, f64), (f64, f64)) {
-        (
-            self.window_size(landscape, MIN_SCALE),
-            self.window_size(landscape, 1.0),
-        )
-    }
-
     /// Største skala (≤ 1), der kan være på en skærm af den givne logiske størrelse.
     pub fn fit_scale(&self, landscape: bool, screen_w: f64, screen_h: f64) -> f64 {
         let (fw, fh) = self.frame_size(landscape);
@@ -371,15 +363,26 @@ impl Device {
 
     /// Placering af enhed, skærm og app i et vindue af størrelsen `win_w` × `win_h`.
     pub fn layout(&self, landscape: bool, win_w: f64, win_h: f64, mode: Mode) -> Layout {
-        let overlay = mode.overlay;
         let (fw, fh) = self.frame_size(landscape);
         let avail_w = (win_w - 2.0 * PAD).max(1.0);
         let avail_h = (win_h - TOOLBAR - PAD).max(1.0);
         let scale = (avail_w / fw).min(avail_h / fh).clamp(0.05, 1.0);
+        self.place(
+            landscape,
+            scale,
+            (win_w - fw * scale) / 2.0,
+            TOOLBAR + (avail_h - fh * scale) / 2.0,
+            mode,
+        )
+    }
 
+    /// Placering af enheden i skala `scale` med øverste venstre hjørne i (`x`, `y`).
+    pub fn place(&self, landscape: bool, scale: f64, x: f64, y: f64, mode: Mode) -> Layout {
+        let overlay = mode.overlay;
+        let (fw, fh) = self.frame_size(landscape);
         let phone = Rect {
-            x: ((win_w - fw * scale) / 2.0).round(),
-            y: (TOOLBAR + (avail_h - fh * scale) / 2.0).round(),
+            x: x.round(),
+            y: y.round(),
             w: (fw * scale).round(),
             h: (fh * scale).round(),
         };
@@ -459,6 +462,115 @@ impl Device {
             viewport: (vw, vh),
         }
     }
+}
+
+impl Layout {
+    /// Samme layout flyttet `dx` vandret (fx til en rammes egne koordinater).
+    pub fn shifted(&self, dx: f64) -> Layout {
+        let mv = |r: Rect| Rect { x: r.x + dx, ..r };
+        Layout {
+            phone: mv(self.phone),
+            screen: mv(self.screen),
+            content: mv(self.content),
+            indicator: self.indicator.map(mv),
+            island: self.island.map(mv),
+            ..self.clone()
+        }
+    }
+}
+
+// ---------- Flere enheder i ét vindue (side om side) ----------
+
+/// Én kolonne i vinduet: en enhed med sin egen værktøjslinje over.
+#[derive(Debug, Clone, Copy)]
+pub struct Column<'a> {
+    pub device: &'a Device,
+    pub landscape: bool,
+    pub mode: Mode,
+}
+
+impl Column<'_> {
+    /// Kolonnens bredde ved skala `s` (værktøjslinjen skal kunne være der).
+    fn width(&self, s: f64) -> f64 {
+        (self.device.frame_size(self.landscape).0 * s + 2.0 * PAD).max(MIN_WIDTH)
+    }
+
+    fn height(&self, s: f64) -> f64 {
+        self.device.frame_size(self.landscape).1 * s
+    }
+}
+
+/// Vinduesstørrelse til kolonnerne ved skala `s`.
+pub fn window_size_for(cols: &[Column], s: f64) -> (f64, f64) {
+    let w: f64 = cols.iter().map(|c| c.width(s)).sum();
+    let h = cols.iter().map(|c| c.height(s)).fold(0.0, f64::max);
+    (w.round(), (TOOLBAR + h + PAD).round())
+}
+
+/// (min, max) vinduesstørrelse: mellem MIN_SCALE og 100 %.
+pub fn size_limits_for(cols: &[Column]) -> ((f64, f64), (f64, f64)) {
+    (window_size_for(cols, MIN_SCALE), window_size_for(cols, 1.0))
+}
+
+/// Største skala i [lo, 1], hvor `fits` gælder (`fits` er monoton).
+fn largest_scale(lo: f64, fits: impl Fn(f64) -> bool) -> f64 {
+    if fits(1.0) {
+        return 1.0;
+    }
+    if !fits(lo) {
+        return lo;
+    }
+    let (mut lo, mut hi) = (lo, 1.0);
+    for _ in 0..50 {
+        let mid = (lo + hi) / 2.0;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Største skala (≤ 1), der kan være på en skærm af den givne logiske størrelse.
+pub fn fit_scale_for(cols: &[Column], screen_w: f64, screen_h: f64) -> f64 {
+    largest_scale(MIN_SCALE, |s| {
+        let (w, h) = window_size_for(cols, s);
+        w <= screen_w * 0.92 && h <= screen_h * 0.9
+    })
+}
+
+/// Fælles skala og placering af hver kolonne i et vindue af størrelsen `win_w` × `win_h`.
+/// Returnerer (kolonnens rektangel, enhedens layout i vindueskoordinater) pr. kolonne.
+pub fn arrange(cols: &[Column], win_w: f64, win_h: f64) -> Vec<(Rect, Layout)> {
+    let avail_h = (win_h - TOOLBAR - PAD).max(1.0);
+    let s = largest_scale(0.05, |s| {
+        cols.iter().map(|c| c.width(s)).sum::<f64>() <= win_w + 1e-9
+            && cols.iter().map(|c| c.height(s)).fold(0.0, f64::max) <= avail_h + 1e-9
+    });
+    let total: f64 = cols.iter().map(|c| c.width(s)).sum();
+    let mut x = ((win_w - total) / 2.0).max(0.0);
+    cols.iter()
+        .map(|c| {
+            let cw = c.width(s);
+            let (fw, fh) = c.device.frame_size(c.landscape);
+            let layout = c.device.place(
+                c.landscape,
+                s,
+                x + (cw - fw * s) / 2.0,
+                TOOLBAR + (avail_h - fh * s) / 2.0,
+                c.mode,
+            );
+            let col = Rect {
+                x: x.round(),
+                y: 0.0,
+                w: (x + cw).round() - x.round(),
+                h: win_h,
+            };
+            x += cw;
+            (col, layout)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -654,10 +766,57 @@ mod tests {
         }
     }
 
+    /// To telefoner side om side: samme skala, ingen overlap, og én kolonne
+    /// giver præcis samme layout som det almindelige vindue.
+    #[test]
+    fn side_by_side_columns() {
+        let a = Column {
+            device: iphone(),
+            landscape: false,
+            mode: OVERLAY,
+        };
+        let b = Column {
+            device: &DEVICES[index_of("pixel-8")],
+            landscape: false,
+            mode: OVERLAY,
+        };
+        let (w, h) = window_size_for(&[a, b], 0.7);
+        let cols = arrange(&[a, b], w, h);
+        assert_eq!(cols.len(), 2);
+        let (ca, la) = &cols[0];
+        let (cb, lb) = &cols[1];
+        assert!((la.scale - 0.7).abs() < 0.01 && (la.scale - lb.scale).abs() < 1e-9);
+        assert!(ca.x + ca.w <= cb.x + 0.5);
+        assert!(inside(la.phone, *ca) && inside(lb.phone, *cb));
+        assert!(cb.x + cb.w <= w + 0.5);
+        // Kolonnens rektangel flyttet til rammens egne koordinater.
+        let local = lb.shifted(-cb.x);
+        assert_eq!(local.content.x, lb.content.x - cb.x);
+
+        let (w1, h1) = iphone().window_size(false, 0.8);
+        assert_eq!(window_size_for(&[a], 0.8), (w1, h1));
+        let single = iphone().layout(false, w1, h1, OVERLAY);
+        let (_, one) = &arrange(&[a], w1, h1)[0];
+        assert_eq!(one.content, single.content);
+        assert!((one.scale - single.scale).abs() < 1e-6);
+
+        let ((min_w, _), (max_w, _)) = size_limits_for(&[a, b]);
+        assert!(min_w < max_w);
+        let s = fit_scale_for(&[a, b], 1920.0, 1040.0);
+        assert!(s > MIN_SCALE && s < 1.0);
+        let (fw, fh) = window_size_for(&[a, b], s);
+        assert!(fw <= 1920.0 * 0.92 && fh <= 1040.0 * 0.9);
+    }
+
     #[test]
     fn limits_and_fit() {
         let d = iphone();
-        let ((min_w, min_h), (max_w, max_h)) = d.size_limits(false);
+        let col = Column {
+            device: d,
+            landscape: false,
+            mode: PLAIN,
+        };
+        let ((min_w, min_h), (max_w, max_h)) = size_limits_for(&[col]);
         assert!(min_w >= MIN_WIDTH && min_h < max_h && min_w <= max_w);
         // 1080p-skærm (1920×1040 logisk): iPhone 15 Pro kan ikke være i fuld størrelse.
         let s = d.fit_scale(false, 1920.0, 1040.0);

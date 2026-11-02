@@ -116,8 +116,11 @@ fn publish(app: &AppHandle, ctx: &WinCtx, snap: Snapshot) {
         }
         *current = snap.clone();
     }
-    if let Some(win) = ctx.window(app) {
-        let _ = win.set_title(&snap.title(&ctx.entry.name));
+    // Side om side har vinduet appernes navne som titel.
+    if ctx.group.keys.len() == 1 {
+        if let Some(win) = ctx.window(app) {
+            let _ = win.set_title(&snap.title(&ctx.entry.name));
+        }
     }
     push_to_frame(app, ctx, "status", &snap);
 }

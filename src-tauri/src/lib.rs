@@ -25,6 +25,8 @@ struct AppView {
     has_bypass: bool,
     favorite: bool,
     last_opened: Option<u64>,
+    /// Plads i brugerens egen rækkefølge (`None` = ikke placeret endnu).
+    position: Option<usize>,
     /// Sidst hentede manifest-data (fra cache – virker offline).
     meta: Option<Meta>,
 }
@@ -42,6 +44,7 @@ fn list_apps(
     store: State<Store>,
 ) -> Result<Vec<AppView>, String> {
     let cache = cache_dir(&app).ok();
+    let order = store.read(|s| s.order.clone());
     let views = apps
         .load()?
         .iter()
@@ -53,6 +56,7 @@ fn list_apps(
             has_bypass: a.preview.is_some() && secrets::bypass_token(&a.id).is_some(),
             favorite: store.read(|s| s.favorites.contains(&a.id)),
             last_opened: store.read(|s| s.last_opened.get(&a.id).copied()),
+            position: order.iter().position(|id| *id == a.id),
             meta: cache
                 .as_deref()
                 .and_then(|c| manifest::load_cached(c, &a.id)),
@@ -90,6 +94,17 @@ fn toggle_favorite(apps: State<AppsFile>, store: State<Store>, id: String) -> Re
     }))
 }
 
+/// Gemmer brugerens rækkefølge af app-kortene (træk og slip i launcheren).
+#[tauri::command]
+fn set_order(store: State<Store>, ids: Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<String> = ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    store.update(|s| s.order = ids);
+}
+
 /// Gemmer (eller sletter ved tom streng) bypass-token til appens preview.
 #[tauri::command]
 fn set_bypass_token(apps: State<AppsFile>, id: String, token: String) -> Result<bool, String> {
@@ -120,6 +135,59 @@ async fn open_app(
     Ok(())
 }
 
+/// Åbner to apps – eller samme app to gange – side om side i ét vindue.
+/// Samme app får en anden enhed i højre side, så den kan sammenlignes.
+#[tauri::command]
+async fn open_side_by_side(
+    app: AppHandle,
+    apps: State<'_, AppsFile>,
+    store: State<'_, Store>,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    let (left, right) = match ids.as_slice() {
+        [a] => (a.clone(), a.clone()),
+        [a, b] => (a.clone(), b.clone()),
+        _ => return Err("Vælg én eller to apps.".into()),
+    };
+    let a = apps.find(&left)?;
+    let b = apps.find(&right)?;
+    let cache = cache_dir(&app).ok();
+    let meta = |id: &str| cache.as_deref().and_then(|c| manifest::load_cached(c, id));
+    let (meta_a, meta_b) = (meta(&a.id), meta(&b.id));
+    let right_device = (left == right).then(|| {
+        let current = store
+            .read(|s| s.devices.get(&left).map(|c| c.device.clone()))
+            .unwrap_or_default();
+        let other = if current == "pixel-8" {
+            "iphone-15-pro"
+        } else {
+            "pixel-8"
+        };
+        (appwin::device::index_of(other), false)
+    });
+    appwin::open_side_by_side(
+        &app,
+        [
+            appwin::ScreenSpec {
+                entry: &a,
+                meta: meta_a.as_ref(),
+                device: None,
+            },
+            appwin::ScreenSpec {
+                entry: &b,
+                meta: meta_b.as_ref(),
+                device: right_device,
+            },
+        ],
+    )?;
+    let now = store::now_ms();
+    store.update(|s| {
+        s.last_opened.insert(left, now);
+        s.last_opened.insert(right, now);
+    });
+    Ok(())
+}
+
 /// Tilføjer en app ud fra et link. Navn og ikon hentes fra appens manifest,
 /// hvis det kan lade sig gøre (ellers bruges domænet).
 #[tauri::command]
@@ -147,9 +215,7 @@ async fn add_app(
 #[tauri::command]
 fn remove_app(app: AppHandle, apps: State<AppsFile>, id: String) -> Result<(), String> {
     apps.remove(&id)?;
-    if let Some(win) = app.get_window(&format!("app-{id}")) {
-        let _ = win.close();
-    }
+    appwin::close_app(&app, &id);
     Ok(())
 }
 
@@ -203,6 +269,8 @@ pub fn run() {
             remove_app,
             edit_apps_file,
             open_app,
+            open_side_by_side,
+            set_order,
             frame_init,
             frame_action
         ])

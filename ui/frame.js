@@ -15,6 +15,7 @@ const ICONS = {
   rotate: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
   "open-in-browser": '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   minimize: '<path d="M5 12h14"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
 };
 const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -254,9 +255,18 @@ function renderStatus(st) {
   if (state) state.status = st;
 }
 
+function renderPinned(on) {
+  const pin = $("pin");
+  pin.classList.toggle("on", on);
+  pin.setAttribute("aria-pressed", String(on));
+  pin.title = on ? "Altid øverst – klik for at slå fra" : "Hold vinduet øverst (over andre vinduer)";
+}
+
 // Rust kalder denne via eval.
 window.__frame = (kind, data) => {
-  if (kind === "layout") {
+  if (kind === "pinned") {
+    renderPinned(data);
+  } else if (kind === "layout") {
     if (state) state.layout = data;
     renderLayout(data);
     syncDeviceControls();
@@ -332,6 +342,9 @@ async function init(attempt = 0) {
   renderLayout(state.layout);
   syncDeviceControls();
   renderStatus(state.status);
+  renderPinned(state.pinned);
+  // Side om side: kun kolonnen længst til højre har grebet til at ændre størrelse.
+  $("grip").hidden = !state.last;
 }
 
 updateClock();

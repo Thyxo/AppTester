@@ -53,7 +53,12 @@ efter hinanden (`[...] [...]`) accepteres og ryddes op ved næste ændring.
 - **Ikoner og farver** hentes fra appens web manifest og caches, så det hele ser ens
   ud offline. **↻** henter igen.
 - **Søg**: `/` eller `Ctrl+F`, `Enter` åbner første app, `Esc` rydder.
-- **☆** gør en app til favorit (vises først), **✕** fjerner den fra listen.
+- **☆** gør en app til favorit, **✕** fjerner den fra listen.
+- **Rækkefølge**: træk kortene rundt under *Alle* (eller fokusér et kort og tryk
+  `Alt + ←/→`). Rækkefølgen huskes; nye apps lægges bagest.
+- **Side om side** (knappen med to kolonner): vælg to apps – eller én app, der så vises
+  på to enheder (fx iPhone og Pixel) – og tryk **Åbn**. Begge kører i ét vindue med hver
+  sin værktøjslinje. Samme app to gange deler data, som to faner i en browser.
 
 ## App-vinduet: enheds-mockup
 
@@ -113,6 +118,7 @@ Holder du musen over enhedsvælgeren, står den aktuelle viewport.
 | Enhed | Vælg enhed |
 | ⟲ | Vend (portræt/landskab) |
 | ↗ | Åbn i standardbrowser |
+| 📌 | Altid øverst: vinduet ligger over andre vinduer (huskes pr. app) |
 
 På **Linux** kan Tauri ikke placere to webviews frit i samme vindue; dér åbnes appen
 i et almindeligt vindue med enhedens viewport, uden ramme og værktøjslinje.

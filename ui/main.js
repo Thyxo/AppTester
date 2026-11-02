@@ -29,6 +29,12 @@ const els = {
   settingsList: $("settings-list"),
   settingsEmpty: $("settings-empty"),
   editApps: $("edit-apps"),
+  orderHint: $("order-hint"),
+  duoBtn: $("duo-btn"),
+  duoBar: $("duo-bar"),
+  duoText: $("duo-text"),
+  duoOpen: $("duo-open"),
+  duoCancel: $("duo-cancel"),
 };
 
 const ICONS = {
@@ -37,6 +43,7 @@ const ICONS = {
   settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/>',
   arrow: '<path d="M7 17 17 7"/><path d="M7 7h10v10"/>',
+  columns: '<rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="16" rx="2"/>',
 };
 const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
@@ -97,6 +104,7 @@ function greeting() {
 function card(app) {
   const li = document.createElement("li");
   li.className = `card c${colorIndex(app.id)}`;
+  li.dataset.id = app.id;
   li.tabIndex = 0;
   li.setAttribute("role", "button");
   li.setAttribute("aria-label", `Åbn ${app.name}`);
@@ -177,14 +185,32 @@ function card(app) {
     removeApp(app);
   });
 
-  li.append(head, foot, star, remove);
-  li.addEventListener("click", () => openApp(app, li));
+  const pick = document.createElement("span");
+  pick.className = "card-pick";
+  pick.setAttribute("aria-hidden", "true");
+  const picked = duo.indexOf(app.id);
+  if (picked >= 0) {
+    li.classList.add("selected");
+    pick.textContent = String(picked + 1);
+  }
+
+  li.append(head, foot, star, remove, pick);
+  li.addEventListener("click", () => {
+    if (dragJustEnded) return;
+    if (selecting) togglePick(app);
+    else openApp(app, li);
+  });
   li.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      openApp(app, li);
+      if (selecting) togglePick(app);
+      else openApp(app, li);
+    } else if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      moveCard(app.id, e.key === "ArrowLeft" ? -1 : 1);
     }
   });
+  li.addEventListener("pointerdown", (e) => dragStart(e, li));
   return li;
 }
 
@@ -203,12 +229,15 @@ function visibleApps() {
   } else if (filter === "recent") {
     list = list.filter((a) => a.lastOpened).sort((a, b) => b.lastOpened - a.lastOpened);
   } else {
-    list.sort((a, b) => Number(b.favorite) - Number(a.favorite) || byName(a, b));
+    // Egen rækkefølge; apps uden plads (fx nye) kommer bagefter, favoritter først.
+    const pos = (a) => a.position ?? Number.MAX_SAFE_INTEGER;
+    list.sort((a, b) => pos(a) - pos(b) || Number(b.favorite) - Number(a.favorite) || byName(a, b));
   }
   return list;
 }
 
 function render() {
+  if (drag?.active) return; // Træk i gang – tegn om bagefter.
   els.countAll.textContent = apps.length;
   els.countFav.textContent = apps.filter((a) => a.favorite).length;
   els.countRecent.textContent = apps.filter((a) => a.lastOpened).length;
@@ -220,6 +249,8 @@ function render() {
 
   const list = visibleApps();
   els.grid.replaceChildren(...list.map(card));
+  els.grid.classList.toggle("reorderable", canReorder());
+  els.orderHint.hidden = !canReorder() || apps.length < 2;
   els.empty.hidden = apps.length > 0 || !els.error.hidden;
   els.nomatch.hidden = apps.length === 0 || list.length > 0;
   els.nomatch.textContent = els.search.value.trim()
@@ -227,6 +258,173 @@ function render() {
     : filter === "fav"
       ? "Ingen favoritter endnu – klik ☆ på et kort."
       : "Du har ikke åbnet nogen apps endnu.";
+}
+
+// ---------- Egen rækkefølge (træk og slip) ----------
+
+/** Rækkefølgen kan kun ændres i "Alle" uden søgning (ellers er listen filtreret). */
+function canReorder() {
+  return filter === "all" && !els.search.value.trim() && !selecting;
+}
+
+async function saveOrder(ids) {
+  ids.forEach((id, i) => {
+    const app = apps.find((a) => a.id === id);
+    if (app) app.position = i;
+  });
+  try {
+    await invoke("set_order", { ids });
+  } catch (err) {
+    showError(String(err));
+  }
+}
+
+/** Alt + ← / →: flyt kortet én plads. */
+function moveCard(id, delta) {
+  if (!canReorder()) return;
+  const ids = visibleApps().map((a) => a.id);
+  const i = ids.indexOf(id);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  saveOrder(ids).then(() => {
+    render();
+    els.grid.querySelector(`[data-id="${CSS.escape(id)}"]`)?.focus();
+  });
+}
+
+// Træk med musen (pointer events – HTML5 drag & drop er slået fra i Tauri på Windows).
+let drag = null;
+let dragJustEnded = false;
+
+function dragStart(e, li) {
+  if (e.button !== 0 || !canReorder() || e.target.closest("button")) return;
+  drag = { li, pointer: e.pointerId, x: e.clientX, y: e.clientY, active: false };
+}
+
+function dragActivate(e) {
+  const { li } = drag;
+  const r = li.getBoundingClientRect();
+  const ghost = li.cloneNode(true);
+  ghost.classList.add("drag-ghost");
+  Object.assign(ghost.style, { width: `${r.width}px`, height: `${r.height}px` });
+  document.body.append(ghost);
+  li.classList.add("drag-placeholder");
+  document.body.classList.add("dragging");
+  Object.assign(drag, { active: true, ghost, dx: e.clientX - r.left, dy: e.clientY - r.top });
+}
+
+document.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  if (!drag.active) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+    dragActivate(e);
+  }
+  drag.ghost.style.left = `${e.clientX - drag.dx}px`;
+  drag.ghost.style.top = `${e.clientY - drag.dy}px`;
+
+  const target = document.elementFromPoint(e.clientX, e.clientY)?.closest(".card");
+  if (!target || target === drag.li || target.parentElement !== els.grid) return;
+  const r = target.getBoundingClientRect();
+  const cards = [...els.grid.children];
+  const before = cards.indexOf(drag.li) > cards.indexOf(target);
+  // Kun når musen er over den halvdel, der vender væk fra pladsholderen (undgår flimmer).
+  const past = before ? e.clientX < r.left + r.width * 0.6 : e.clientX > r.left + r.width * 0.4;
+  if (!past && Math.abs(e.clientY - (r.top + r.height / 2)) < r.height / 2) return;
+  flip(() => els.grid.insertBefore(drag.li, before ? target : target.nextSibling));
+});
+
+/** Animerer kortene glidende til deres nye plads. */
+function flip(change) {
+  const cards = [...els.grid.children];
+  const first = new Map(cards.map((c) => [c, c.getBoundingClientRect()]));
+  change();
+  for (const c of cards) {
+    if (c === drag?.li) continue;
+    const a = first.get(c);
+    const b = c.getBoundingClientRect();
+    const dx = a.left - b.left;
+    const dy = a.top - b.top;
+    if (!dx && !dy) continue;
+    c.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
+      duration: 180,
+      easing: "ease-out",
+    });
+  }
+}
+
+function dragEnd(e) {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const { active, li, ghost } = drag;
+  drag = null;
+  if (!active) return;
+  ghost.remove();
+  li.classList.remove("drag-placeholder");
+  document.body.classList.remove("dragging");
+  // Klikket, der følger efter et træk, må ikke åbne appen.
+  dragJustEnded = true;
+  setTimeout(() => { dragJustEnded = false; }, 0);
+  if (e.type === "pointercancel") return render();
+  saveOrder([...els.grid.children].map((c) => c.dataset.id)).then(render);
+}
+document.addEventListener("pointerup", dragEnd);
+document.addEventListener("pointercancel", dragEnd);
+
+// ---------- Side om side ----------
+
+let selecting = false;
+/** Valgte app-id'er (højst 2) i den rækkefølge, de blev valgt: venstre, højre. */
+let duo = [];
+
+function setSelecting(on) {
+  selecting = on;
+  duo = [];
+  document.body.classList.toggle("selecting", on);
+  els.duoBtn.classList.toggle("on", on);
+  els.duoBtn.setAttribute("aria-pressed", String(on));
+  els.duoBar.hidden = !on;
+  updateDuoBar();
+  render();
+}
+
+function togglePick(app) {
+  const i = duo.indexOf(app.id);
+  if (i >= 0) duo.splice(i, 1);
+  else {
+    duo.push(app.id);
+    if (duo.length > 2) duo.shift();
+  }
+  updateDuoBar();
+  render();
+}
+
+function updateDuoBar() {
+  const names = duo.map((id) => apps.find((a) => a.id === id)?.name ?? id);
+  els.duoText.textContent =
+    names.length === 0
+      ? "Vælg 2 apps – eller 1 app til to enheder"
+      : names.length === 1
+        ? `${names[0]} på to enheder – eller vælg en app mere`
+        : `${names[0]}  |  ${names[1]}`;
+  els.duoOpen.disabled = names.length === 0;
+}
+
+async function openDuo() {
+  if (!duo.length) return;
+  els.duoOpen.disabled = true;
+  showError("");
+  try {
+    await invoke("open_side_by_side", { ids: duo });
+    const now = Date.now();
+    for (const id of duo) {
+      const app = apps.find((a) => a.id === id);
+      if (app) app.lastOpened = now;
+    }
+    setSelecting(false);
+  } catch (err) {
+    showError(String(err));
+    els.duoOpen.disabled = false;
+  }
 }
 
 // ---------- Handlinger ----------
@@ -467,6 +665,7 @@ function cycleTheme() {
 
 els.greeting.textContent = greeting();
 els.themeBtn.innerHTML = svg("palette");
+els.duoBtn.innerHTML = svg("columns");
 els.refresh.innerHTML = svg("refresh");
 els.openSettings.innerHTML = svg("settings");
 document.querySelector(".search-icon").innerHTML = svg("search");
@@ -482,6 +681,9 @@ els.search.addEventListener("keydown", (e) => {
   }
 });
 els.themeBtn.addEventListener("click", cycleTheme);
+els.duoBtn.addEventListener("click", () => setSelecting(!selecting));
+els.duoCancel.addEventListener("click", () => setSelecting(false));
+els.duoOpen.addEventListener("click", openDuo);
 els.refresh.addEventListener("click", () => refreshAll());
 els.openSettings.addEventListener("click", openSettings);
 els.editApps.addEventListener("click", editApps);
@@ -494,6 +696,10 @@ window.addEventListener("focus", reload);
 
 document.addEventListener("keydown", (e) => {
   const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
+  if (e.key === "Escape" && selecting && !document.querySelector("dialog[open]")) {
+    setSelecting(false);
+    return;
+  }
   if ((e.key === "/" && !typing) || (e.key === "f" && (e.ctrlKey || e.metaKey))) {
     e.preventDefault();
     els.search.focus();

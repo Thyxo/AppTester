@@ -19,6 +19,7 @@
         </div>
       </div>
       <div class="top-actions">
+        <button id="duo-btn" class="circle" type="button" title="Side om side – test to apps (eller én app på to enheder) i ét vindue" aria-label="Side om side" aria-pressed="false"></button>
         <button id="theme-btn" class="circle" type="button" title="Skift tema" aria-label="Skift tema"></button>
         <button id="refresh" class="circle" type="button" title="Hent ikoner og farver igen" aria-label="Opdater ikoner"></button>
         <button id="open-settings" class="circle" type="button" title="Indstillinger" aria-label="Indstillinger"></button>
@@ -43,9 +44,16 @@
     <p id="error" class="notice error" role="alert" hidden></p>
     <p id="offline" class="notice" hidden>Offline – viser gemte ikoner.</p>
 
+    <p id="order-hint" class="hint order-hint" hidden>Træk i kortene for at ændre rækkefølgen (eller Alt + ← / →).</p>
     <ul id="grid" class="cards" aria-label="Apps"></ul>
     <p id="empty" class="empty" hidden>Ingen apps endnu – klik <strong>+ Tilføj app</strong> og indsæt et link.</p>
     <p id="nomatch" class="empty" hidden>Ingen apps her.</p>
+  </div>
+
+  <div id="duo-bar" class="duo-bar" role="region" aria-label="Side om side" hidden>
+    <span id="duo-text" class="duo-text"></span>
+    <button id="duo-cancel" class="ghost" type="button">Annuller</button>
+    <button id="duo-open" class="primary" type="button" disabled>Åbn</button>
   </div>
 
   <dialog id="add-dialog" aria-labelledby="add-title">

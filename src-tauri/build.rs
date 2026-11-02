@@ -10,6 +10,8 @@ fn main() {
         "remove_app",
         "edit_apps_file",
         "open_app",
+        "open_side_by_side",
+        "set_order",
         "frame_init",
         "frame_action",
     ]);

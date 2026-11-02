@@ -27,6 +27,10 @@ pub struct State {
     pub devices: HashMap<String, DeviceChoice>,
     /// Apps med iOS-statuslinje `black-translucent` (fuld skærm), som sidst målt.
     pub fullscreen: HashMap<String, bool>,
+    /// Apps, hvis vindue altid ligger øverst.
+    pub pinned: HashSet<String>,
+    /// Egen rækkefølge i launcheren (app-id'er); apps, der ikke står her, kommer bagefter.
+    pub order: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

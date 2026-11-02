@@ -8,7 +8,8 @@ use tauri::{AppHandle, Manager, Webview};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use super::{
-    device, open_external, set_device, status, switch_deployment, Deployment, WinCtx, Windows,
+    device, open_external, set_device, status, switch_deployment, toggle_pinned, Deployment,
+    WinCtx, Windows,
 };
 
 /// Afregistrerer service workers og tømmer Cache Storage, så siden hentes friskt
@@ -69,6 +70,8 @@ enum Action {
     Rotate,
     Deploy(Deployment),
     OpenInBrowser,
+    /// Vinduet altid øverst til/fra.
+    Pin,
 }
 
 impl Action {
@@ -84,6 +87,7 @@ impl Action {
             Action::Deploy(Deployment::Production) => "deploy:production".into(),
             Action::Deploy(Deployment::Preview) => "deploy:preview".into(),
             Action::OpenInBrowser => "open-in-browser".into(),
+            Action::Pin => "pin".into(),
         }
     }
 
@@ -97,6 +101,7 @@ impl Action {
             "deploy:production" => Action::Deploy(Deployment::Production),
             "deploy:preview" => Action::Deploy(Deployment::Preview),
             "open-in-browser" => Action::OpenInBrowser,
+            "pin" => Action::Pin,
             _ => {
                 let id = s.strip_prefix("device:")?;
                 Action::Device(device::DEVICES.iter().position(|d| d.id == id)?)
@@ -105,7 +110,7 @@ impl Action {
     }
 }
 
-/// Udfører en handling for app-vinduet `label` (kaldt fra rammens værktøjslinje).
+/// Udfører en handling for skærmen `label` i et app-vindue (kaldt fra rammens værktøjslinje).
 pub fn run(app: &AppHandle, label: &str, action: &str) -> Result<(), String> {
     let action = Action::parse(action).ok_or_else(|| format!("Ukendt handling: {action}"))?;
     let ctx = app
@@ -139,6 +144,7 @@ pub fn run(app: &AppHandle, label: &str, action: &str) -> Result<(), String> {
         }
         Action::Deploy(to) => switch_deployment(app, &ctx, to),
         Action::OpenInBrowser => open_external(app, &ctx.public_url()),
+        Action::Pin => toggle_pinned(app, &ctx),
     }
     Ok(())
 }
@@ -205,6 +211,7 @@ mod tests {
             Action::Deploy(Deployment::Production),
             Action::Deploy(Deployment::Preview),
             Action::OpenInBrowser,
+            Action::Pin,
         ];
         for a in all {
             assert_eq!(Action::parse(&a.id()), Some(a));

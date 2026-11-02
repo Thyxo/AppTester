@@ -89,6 +89,7 @@ button { cursor: pointer; }
 }
 .tools button:hover, .win:hover { background: var(--surface-2); }
 .win.close:hover { background: var(--danger); color: #1d1214; }
+.win.on, .win.on:hover { background: var(--c1); color: var(--on-c1); }
 .tools button:disabled { opacity: .35; cursor: default; background: transparent; }
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 

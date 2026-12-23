@@ -25,3 +25,4 @@ Windows-app i Rust, der spejler og styrer en iPhone, og en MCP-server, så Claud
 - **AltGr** kommer fra Windows som falsk Ctrl + Alt; se `altgr_follows` i `ui.rs`.
 - **C-biblioteket er bygget ind** (`.cargo/config.toml`), så exe-filen ikke kræver ekstra DLL-filer.
 - Ikonet er færdigt; lav det ikke om uden at spørge.
+- **`INSTRUCTIONS` i `mcp.rs`** er opskriften, alle Claude-samtaler får, også på opdatering gennem SideStore. SideStore selv må aldrig opdateres uden at spørge (særlig udgave med ur).

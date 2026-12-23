@@ -27,7 +27,7 @@ Driller touch, så vælg **Mus** i panelet, og slå AssistiveTouch til på iPhon
 
 ## Claude
 
-Tryk **Kopiér opsætning til Claude** i appen, kør linjen i en terminal, og genstart Claude. Skriv fx: *"Åbn SecretKeys, og test at tastaturet kan skrive æøå"*. Du kan altid trykke **Stop**, og rører du selv telefonen i appen, holder Claude inde.
+Tryk **Kopiér opsætning til Claude** i appen, kør linjen i en terminal, og genstart Claude. Skriv fx: *"Åbn SecretKeys, og test at tastaturet kan skrive æøå"*. Claude kan også selv hente en ny version af appen i SideStore, før den tester. Du kan altid trykke **Stop**, og rører du selv telefonen i appen, holder Claude inde.
 
 ## Byg
 

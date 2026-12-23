@@ -25,6 +25,21 @@ fn pipe_name() -> String {
     format!(r"\\.\pipe\AppTester-{}", std::env::var("USERNAME").unwrap_or_default())
 }
 
+/// Det, Claude får at vide, når den forbinder sig.
+const INSTRUCTIONS: &str = "\
+Styrer brugerens rigtige iPhone. Begynd med screenshot eller read_screen. Brug helst tap med text. \
+Brug run til flere trin i træk. Bliver du afbrudt af brugeren, så stop og spørg.
+
+Ny version af en app, brugeren er ved at teste, må du selv hente i SideStore:
+1. Er versionen lige udgivet, så vent, til den står i appens SideStore-source (sidestore/apps.json på main i appens repo).
+2. open_app SideStore, tryk My Apps, og træk ned for at opdatere listen. Ser du ikke opdateringen, så se under Sources eller Browse.
+3. Tryk Update ud for netop den app. Spørger SideStore, om app-udvidelser skal beholdes, så behold dem.
+4. Bliv i SideStore, til den er færdig (wait_for med timeout_s 120, evt. flere gange). Åbn så appen, og tjek versionen.
+Kan SideStore ikke forbinde, så tjek, at dens VPN-app (fx LocalDevVPN eller StosVPN) er slået til, og prøv én gang til.
+Opdatér, geninstallér eller slet aldrig SideStore selv, LiveContainer eller andre apps uden at spørge: brugeren har en særlig \
+SideStore med ur-understøttelse. Deaktivér ikke apps for at få plads. Skal der bruges Apple ID, adgangskode, kode eller Face ID, \
+så lad brugeren gøre det.";
+
 /// Kører i vinduets proces.
 pub fn serve(app: Arc<App>) {
     thread::Builder::new()
@@ -139,7 +154,7 @@ pub fn stdio() {
                     "protocolVersion": m["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "AppTester", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Styrer brugerens rigtige iPhone. Begynd med screenshot eller read_screen. Brug helst tap med text. Brug run til flere trin i træk. Bliver du afbrudt af brugeren, så stop og spørg."
+                    "instructions": INSTRUCTIONS
                 }}),
             ),
             "tools/list" => reply(&id, json!({"result": {"tools": tools::list()}})),

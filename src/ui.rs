@@ -933,21 +933,23 @@ impl Ui {
         let ble_text = match &ble {
             BleState::Connected(name) => format!("{name} er forbundet"),
             BleState::Pairing => "Godkend parringen på pc'en".into(),
-            BleState::Waiting => "Venter på iPhonen".into(),
+            BleState::Waiting => "Ikke parret eller ikke i nærheden".into(),
             BleState::Starting => "Starter Bluetooth …".into(),
             BleState::Failed(why) => why.clone(),
         };
         let guide2 = if settings.touch {
             format!(
-                "1. Åbn Indstillinger → Bluetooth på iPhonen, tryk på {pc}, og godkend på begge skærme.\n\
-                 2. Slå Tilgængelighed → Zoom til. Du skal ikke zoome ind; det er kun derfor, trykkene kommer igennem.\n\
+                "1. Åbn Indstillinger → Bluetooth på iPhonen, tryk på {pc}, og vælg Par.\n\
+                 2. Se på pc'en med det samme: Windows viser en besked nederst til højre. Klik på den, og vælg Tillad, inden der er gået 30 sekunder.\n\
+                 3. Slå Tilgængelighed → Zoom til. Du skal ikke zoome ind; det er kun derfor, trykkene kommer igennem.\n\
                  Sker der ikke noget, når du trykker? Tryk ⓘ ved {pc} i Bluetooth-listen, vælg Glem denne enhed, og par igen."
             )
         } else {
             format!(
-                "1. Åbn Indstillinger → Bluetooth, tryk på {pc}, og godkend på begge skærme.\n\
-                 2. Slå Tilgængelighed → Berøring → AssistiveTouch til.\n\
-                 3. Klik på telefonen her for at styre. Esc slipper musen."
+                "1. Åbn Indstillinger → Bluetooth, tryk på {pc}, og vælg Par.\n\
+                 2. Se på pc'en med det samme: Windows viser en besked nederst til højre. Klik på den, og vælg Tillad, inden der er gået 30 sekunder.\n\
+                 3. Slå Tilgængelighed → Berøring → AssistiveTouch til.\n\
+                 4. Klik på telefonen her for at styre. Esc slipper musen."
             )
         };
         let guide1 = "1. Hav iPhonen på samme wifi som pc'en.\n2. Åbn Kontrolcenter, og tryk på Skærmspejling.\n\

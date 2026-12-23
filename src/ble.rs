@@ -176,15 +176,16 @@ impl Ble {
         }))
         .map_err(win)?;
         if readable {
-            Self::on_read(&ch, move || vec![value.load(Ordering::Relaxed)])?;
+            Self::on_read(&ch, "protokol", move || vec![value.load(Ordering::Relaxed)])?;
         }
         Ok(())
     }
 
-    fn on_read(ch: &GattLocalCharacteristic, value: impl Fn() -> Vec<u8> + Send + 'static) -> Result<(), String> {
+    fn on_read(ch: &GattLocalCharacteristic, what: &'static str, value: impl Fn() -> Vec<u8> + Send + 'static) -> Result<(), String> {
         ch.ReadRequested(&TypedEventHandler::<GattLocalCharacteristic, GattReadRequestedEventArgs>::new(move |_, args| {
             let Some(args) = args.as_ref() else { return Ok(()) };
             let deferral = args.GetDeferral()?;
+            crate::log!("telefonen læste: {what}");
             let done = (|| args.GetRequestAsync()?.get()?.RespondWithValue(&buffer(&value())?))();
             deferral.Complete()?;
             done
@@ -209,7 +210,7 @@ impl Ble {
         };
         self.values.lock().unwrap().insert(id, empty.clone());
         // En læsning svarer altid med "intet holdt nede", så ingen kan læse, hvad der bliver skrevet.
-        Self::on_read(&ch, move || empty.clone())?;
+        Self::on_read(&ch, "rapport", move || empty.clone())?;
         let shared = self.shared.clone();
         ch.SubscribedClientsChanged(&TypedEventHandler::<GattLocalCharacteristic, IInspectable>::new(move |_, _| {
             shared.wake();

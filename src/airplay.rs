@@ -122,7 +122,7 @@ impl Helper {
         let to = |port: u16| format!("udpsink host=127.0.0.1 port={port} sync=false async=false");
         let mut child = Command::new(exe)
             .current_dir(runtime)
-            .args(["-n", name, "-nh", "-nohold", "-nofreeze", "-fps", "60", "-vs", "fakesink"])
+            .args(["-n", name, "-nh", "-nofreeze", "-reset", "10", "-fps", "60", "-vs", "fakesink"])
             .args(["-s", &format!("{}x{}", size.0, size.1)])
             .args(["-vrtp", &format!("pt=96 config-interval=-1 ! {}", to(video))])
             .args(["-artp", &format!("pt=97 ! {}", to(sound))])

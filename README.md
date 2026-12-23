@@ -10,7 +10,7 @@ Se og styr din iPhone fra Windows, og lad Claude teste dine apps. Der skal ikke 
 
 1. Åbn `dist\AppTester\AppTester.exe`. Spørger Windows om netværk, så tillad det.
 2. iPhone: Kontrolcenter → Skærmspejling → **AppTester**.
-3. iPhone: Indstillinger → Bluetooth → vælg pc'en, og godkend på begge skærme.
+3. iPhone: Indstillinger → Bluetooth → vælg pc'en og **Par**. Windows viser en besked nederst til højre: klik på den, og vælg Tillad inden 30 sekunder.
 4. iPhone: Indstillinger → Tilgængelighed → **Zoom** til. Uden den ignorerer iOS trykkene.
 
 Har pc'en før været parret med et lignende program (AirMirror, iMirror), så vælg **Glem denne enhed** på iPhonen først. Kun ét af programmerne kan være åbent ad gangen.
